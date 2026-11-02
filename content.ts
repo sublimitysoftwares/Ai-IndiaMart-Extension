@@ -73,6 +73,7 @@ import {
   humanScrollBy,
   performHumanScrollPass,
 } from './utils/human';
+import { startLeadManagerSync } from './leadManager/leadManagerSync';
 
 // Wrap everything in an IIFE to prevent redeclaration errors
 (() => {
@@ -3677,4 +3678,7 @@ import {
       startIdlePopupWatcher(); // Start watching for idle popup even on error
       syncAutoContactState();
     });
+
+  // Independent of the BuyLeads automation above: read-only collection for the Excel export.
+  startLeadManagerSync();
 })(); // End of IIFE
