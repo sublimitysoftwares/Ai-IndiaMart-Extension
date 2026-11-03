@@ -17,9 +17,10 @@ const LM_MAX_SEEN_CONTACTS = 500;
 const LM_CONVERSATION_MESSAGES = 25;
 const LM_LOCK_NAME = 'indiamart_lead_manager_sync';
 
-// Original lead messages only. Seller replies, notes and product views use other ref types.
-const LM_LEAD_REF_TYPES = ['BL', 'ENQ', 'PNS'];
-const LM_LEAD_QUERY_TYPES = ['B', 'W', 'P'];
+// Original lead messages only: purchased BuyLeads (BL/B) and enquiries (ENQ/W).
+// Phone-call logs (PNS, type P), seller replies, notes and product views are excluded.
+const LM_LEAD_REF_TYPES = ['BL', 'ENQ'];
+const LM_LEAD_QUERY_TYPES = ['B', 'W'];
 
 const lmDelay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
