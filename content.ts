@@ -58,6 +58,8 @@ import {
   describeScheduleWindow,
   getStealthDelayMs,
   getTodayIdentifier,
+  isNightPauseTime,
+  msUntilNightPauseEnds,
 } from './utils/time';
 import {
   isElementVisible,
@@ -97,6 +99,9 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
   let processedLeads = new Set<string>();
   let pageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let processingTimer: ReturnType<typeof setTimeout> | null = null;
+  let nightResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  // True once this page has started its automation loops; keepalive pings then leave them running.
+  let automationStarted = false;
   let filteredLeadsCount = 0;
   let contactedLeadsCount = 0;
   let pendingContacts: Lead[] = [];
@@ -128,6 +133,10 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
       clearTimeout(processingTimer);
       processingTimer = null;
     }
+    if (nightResumeTimer) {
+      clearTimeout(nightResumeTimer);
+      nightResumeTimer = null;
+    }
     if (initialScrapeInterval) {
       clearInterval(initialScrapeInterval);
       initialScrapeInterval = null;
@@ -158,6 +167,7 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     hasLoggedNoLeadCards = false;
     isAutoContactEnabled = false;
     isStopped = stopped;
+    automationStarted = false;
     isLeadProcessingRunning = false;
     contactInFlight = false;
     zeroBalanceDetected = false;
@@ -494,6 +504,7 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
           if (!previousState) {
             console.log('[Content] syncAutoContactState - Auto-contact newly enabled, starting loops...');
           }
+          automationStarted = true;
           startScrapeLoop();
           setupPeriodicProcessing();
           setupPeriodicRefresh();
@@ -1533,6 +1544,41 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     return null;
   };
 
+  // IndiaMART now renders the lead cards inside their own scrolling box (.BuyLead_Wrapper_scroll)
+  // and locks page scrolling. Scrolling the window there pushes the leads off-screen and loads nothing,
+  // so auto-scroll targets the cards' scrolling parent; null means the old layout (scroll the window).
+  const getLeadScrollContainer = (): HTMLElement | null => {
+    const firstCard = document.querySelector<HTMLElement>(LEAD_CARD_SELECTORS.join(', '));
+    let el = firstCard?.parentElement || null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const overflowY = getComputedStyle(el).overflowY;
+      if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 5) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  };
+
+  const scrollLeadAreaToBottom = (container: HTMLElement | null): void => {
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
+      return;
+    }
+    const scrollHeight = Math.max(
+      document.documentElement.scrollHeight,
+      document.body.scrollHeight
+    );
+    window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+  };
+
+  // When the page itself is not user-scrollable, never leave it scrolled away from the leads.
+  const restorePageScrollIfLocked = (): void => {
+    if (window.scrollY > 0 && getComputedStyle(document.documentElement).overflowY === 'hidden') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
   const runEnsureMinimumLeadCards = async (
     maxAttempts = AUTO_SCROLL_MAX_ATTEMPTS,
     delayMs = AUTO_SCROLL_DELAY_MS
@@ -1604,18 +1650,23 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
         }
       }
 
+      // Stop scrolling once the night pause starts
+      if (isNightPauseTime()) {
+        console.log('[Content] ensureMinimumLeadCards - Night pause started, stopping scroll');
+        break;
+      }
+
+      // Re-resolve every attempt: IndiaMART re-renders the lead list while loading more cards
+      const scrollContainer = getLeadScrollContainer();
+
       // Scroll to absolute bottom more frequently to ensure we're loading all content
       if (attempt % 3 === 0) {
-        const scrollHeight = Math.max(
-          document.documentElement.scrollHeight,
-          document.body.scrollHeight
-        );
-        window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+        scrollLeadAreaToBottom(scrollContainer);
         await delay(2000); // Wait longer for content to load after scrolling to bottom
       }
 
       // 1 second per lead scrolling: always scroll down, no random checks
-      await performHumanScrollPass();
+      await performHumanScrollPass(scrollContainer);
 
       // Try clicking "Load More" button (fallback - in case button text changes)
       const clicked = attemptClickLoadMore();
@@ -1624,13 +1675,16 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
       }
 
       // Always scroll down after checking for load more button - larger distances
-      await humanScrollBy(randomBetween(700, 1000)); // Much larger scroll distance to ensure reaching 50 leads
+      await humanScrollBy(randomBetween(700, 1000), scrollContainer); // Much larger scroll distance to ensure reaching 50 leads
 
       // Scroll even more to ensure we're past any lazy-loading thresholds
-      await humanScrollBy(randomBetween(400, 600));
+      await humanScrollBy(randomBetween(400, 600), scrollContainer);
 
       // Additional scroll pass for maximum coverage
-      await humanScrollBy(randomBetween(200, 400));
+      await humanScrollBy(randomBetween(200, 400), scrollContainer);
+
+      // Load More click / scrollIntoView can still move a locked page; bring the leads back on screen
+      restorePageScrollIfLocked();
 
       // 1 second delay between attempts (approximately 1 second per lead)
       await delay(delayMs); // Fixed 1 second delay
@@ -1671,14 +1725,12 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
         // Only warn if no progress for many attempts, but keep scrolling
         if (noProgressCount > 5 && noProgressCount % 3 === 0) {
           // Try scrolling to bottom again if no progress - more aggressive
-          const scrollHeight = Math.max(
-            document.documentElement.scrollHeight,
-            document.body.scrollHeight
-          );
-          window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+          const retryContainer = getLeadScrollContainer();
+          scrollLeadAreaToBottom(retryContainer);
           await delay(2500); // Wait for content to load
           // Scroll a bit more after reaching bottom
-          await humanScrollBy(randomBetween(500, 800));
+          await humanScrollBy(randomBetween(500, 800), retryContainer);
+          restorePageScrollIfLocked();
           await delay(1500);
         }
       }
@@ -1686,6 +1738,7 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
       previousCount = currentCount;
     }
 
+    restorePageScrollIfLocked();
     const finalCount = getLeadCardElements().length;
     const elapsedTime = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log('[Content] ensureMinimumLeadCards complete. finalCount:', finalCount, 'elapsedSeconds:', elapsedTime);
@@ -2905,6 +2958,32 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     return scored.map(item => item.lead);
   };
 
+  // Night pause (00:00–06:00): no scrolling, reloads or contacting. Returns true while paused and
+  // makes sure one timer reloads the page at 06:00 to start a normal cycle.
+  const enterNightPauseIfNeeded = (): boolean => {
+    if (!isNightPauseTime()) {
+      return false;
+    }
+    if (!nightResumeTimer) {
+      const waitMs = msUntilNightPauseEnds();
+      console.log('[Content] Night pause (00:00–06:00): no scrolling or contacting, resuming in', Math.round(waitMs / 60000), 'minutes');
+      nightResumeTimer = setTimeout(async () => {
+        nightResumeTimer = null;
+        if (isStopped || !isAutoContactEnabled) {
+          return;
+        }
+        if (enterNightPauseIfNeeded()) {
+          return; // Timer fired early; a new one is scheduled
+        }
+        console.log('[Content] Night pause over, reloading to start a new cycle');
+        await captureRefreshBaselineFromCurrentPage();
+        lastRefreshTime = Date.now();
+        window.location.reload();
+      }, waitMs + 1000);
+    }
+    return true;
+  };
+
   const scheduleProcessingCycle = (immediate = false) => {
     if (processingTimer) {
       clearTimeout(processingTimer);
@@ -2952,6 +3031,9 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
 
     pageRefreshTimer = setTimeout(async () => {
       if (!isStopped && isAutoContactEnabled) {
+        if (enterNightPauseIfNeeded()) {
+          return;
+        }
         await captureRefreshBaselineFromCurrentPage();
         lastRefreshTime = Date.now();
         window.location.reload();
@@ -3011,6 +3093,12 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
       return;
     }
 
+    if (enterNightPauseIfNeeded()) {
+      lastProcessingTime = Date.now();
+      isLeadProcessingRunning = false;
+      return;
+    }
+
     if (!dailyContactStats) {
       await loadDailyContactStats();
     }
@@ -3058,6 +3146,12 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
       for (const [index, lead] of leads.entries()) {
         // Check if auto-contact was disabled during processing
         if (!isAutoContactEnabled || isStopped) {
+          break;
+        }
+
+        // A cycle that runs into the night pause stops evaluating and contacting
+        if (isNightPauseTime()) {
+          console.log('[Content] Night pause started during the cycle, stopping lead processing');
           break;
         }
 
@@ -3266,10 +3360,18 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
           pageRefreshTimer = null;
         }
 
-        // Refresh immediately (Wait 2 minutes before reloading)
+        // Wait a random 10–20 minutes before reloading for the next cycle
         lastRefreshTime = Date.now();
-        console.log('[Content] Cycle complete. Waiting 2 minutes before reload...');
-        await delay(120000);
+        const cycleWaitMs = getStealthDelayMs();
+        console.log('[Content] Cycle complete. Waiting', (cycleWaitMs / 60000).toFixed(1), 'minutes before reload...');
+        await delay(cycleWaitMs);
+        if (!isAutoContactEnabled || isStopped) {
+          return;
+        }
+        // Don't reload into the night pause; the night timer reloads at 06:00
+        if (enterNightPauseIfNeeded()) {
+          return;
+        }
         await captureRefreshBaselineFromCurrentPage();
         window.location.reload();
         return; // Exit early since page will reload
@@ -3347,7 +3449,18 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     }
 
     if (message.type === 'ENABLE_AUTO_CONTACT') {
+      // The background keepalive re-sends this every 2 minutes. Restarting a running page would
+      // start a new scroll each time, so a running page keeps its own 10–20 minute schedule.
+      if (automationStarted && isAutoContactEnabled && !isStopped) {
+        console.log('[Content] ENABLE_AUTO_CONTACT - Already running, keeping the current schedule');
+        if (!zeroBalanceObserver && !zeroBalanceDetected) {
+          startZeroBalanceObserver();
+        }
+        sendResponse({ success: true });
+        return true;
+      }
       console.log('[Content] ENABLE_AUTO_CONTACT - Starting automation...');
+      automationStarted = true;
       isStopped = false;
       isAutoContactEnabled = true;
       stopAutomationTimers();
@@ -3481,6 +3594,10 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
 
     if (initialScrapeInterval || isStopped || !isAutoContactEnabled) {
       console.log('[Content] startScrapeLoop - Early exit, conditions not met');
+      return;
+    }
+
+    if (enterNightPauseIfNeeded()) {
       return;
     }
 

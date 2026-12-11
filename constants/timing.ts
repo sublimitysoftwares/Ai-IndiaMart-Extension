@@ -7,6 +7,9 @@ export const WORKING_HOURS = { start: 9, end: 21 }; // 9 AM – 9 PM
 export const WORKING_REFRESH_RANGE_MINUTES = { min: 5, max: 15 };
 export const OFF_HOURS_REFRESH_RANGE_MINUTES = { min: 65, max: 90 };
 
+export const CYCLE_INTERVAL_RANGE_MINUTES = { min: 10, max: 20 }; // Random wait between automation cycles
+export const NIGHT_PAUSE_HOURS = { start: 0, end: 6 }; // 12 AM – 6 AM: no scrolling, reloads or contacting
+
 export const MIN_LEAD_TARGET = 75;
 export const AUTO_SCROLL_MAX_ATTEMPTS = 500;
 export const AUTO_SCROLL_DELAY_MS = 1000; // 1 second per lead
