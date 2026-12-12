@@ -3653,9 +3653,18 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
   // ========== IDLE POPUP AUTO-CLICK HANDLER ==========
   // IndiaMART shows a popup "You've been inactive for a while!" with "Get Fresh Leads" button
   // Button HTML: <button id="Yes" class="send_quo ys_quo w_1" onclick="getFreshLeads();">Get Fresh Leads</button>
-  // This auto-clicks that button to prevent the extension from getting stuck
+  // This auto-clicks that button to prevent the extension from getting stuck.
+  // Human-like rules: only while the agent is running and outside the night pause,
+  // after a random 3–10 s wait, one normal click, at most 2 tries per popup.
 
-  const clickGetFreshLeadsButton = (): boolean => {
+  const IDLE_POPUP_CLICK_DELAY_MS = { min: 3000, max: 10000 };
+  const IDLE_POPUP_RETRY_GAP_MS = 10000;
+  const IDLE_POPUP_MAX_CLICKS = 2;
+  let idlePopupClickPending = false;
+  let idlePopupClickCount = 0;
+  let idlePopupLastClickAt = 0;
+
+  const findGetFreshLeadsButton = (): HTMLElement | null => {
     // Try multiple selectors to find the button
     const selectors = [
       'button#Yes',                          // By ID
@@ -3668,67 +3677,60 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     ];
 
     for (const selector of selectors) {
-      const button = document.querySelector(selector) as HTMLElement;
-      if (button && button.textContent?.includes('Fresh Leads')) {
-        console.log(`[Content] IDLE POPUP: Found button with selector "${selector}" - CLICKING NOW`);
-
-        // Method 1: Direct click
-        try {
-          button.click();
-          console.log('[Content] IDLE POPUP: Click method 1 (direct click) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: Direct click failed:', e);
-        }
-
-        // Method 2: Dispatch native click event
-        try {
-          const clickEvent = new MouseEvent('click', {
-            bubbles: true,
-            cancelable: true,
-            view: window
-          });
-          button.dispatchEvent(clickEvent);
-          console.log('[Content] IDLE POPUP: Click method 2 (dispatchEvent) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: dispatchEvent failed:', e);
-        }
-
-        // Method 3: Focus and enter key
-        try {
-          button.focus();
-          const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true });
-          button.dispatchEvent(enterEvent);
-          console.log('[Content] IDLE POPUP: Click method 3 (focus+enter) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: focus+enter failed:', e);
-        }
-
-        // Method 4: Call onclick directly
-        try {
-          const btn = button as HTMLButtonElement;
-          if (btn.onclick) {
-            btn.onclick.call(btn, new PointerEvent('click'));
-            console.log('[Content] IDLE POPUP: Click method 4 (onclick) executed');
-          }
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: onclick failed:', e);
-        }
-
-        // Method 5: Try to call window.getFreshLeads() directly
-        try {
-          if (typeof (window as any).getFreshLeads === 'function') {
-            (window as any).getFreshLeads();
-            console.log('[Content] IDLE POPUP: Click method 5 (window.getFreshLeads) executed');
-          }
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: window.getFreshLeads failed:', e);
-        }
-
-        return true;
+      const button = document.querySelector(selector) as HTMLElement | null;
+      // Only a visible button counts as an open popup
+      if (button && button.textContent?.includes('Fresh Leads') && button.getClientRects().length > 0) {
+        return button;
       }
     }
 
-    return false;
+    return null;
+  };
+
+  const canAutoClickIdlePopup = (): boolean =>
+    isAutoContactEnabled && !isStopped && !isNightPauseTime();
+
+  const checkIdlePopup = () => {
+    const button = findGetFreshLeadsButton();
+    if (!button) {
+      // Popup is gone: reset so the next popup gets its own tries
+      idlePopupClickCount = 0;
+      return;
+    }
+
+    // Agent stopped or night pause: leave the popup for the user (6 AM resume reloads the page)
+    if (!canAutoClickIdlePopup() || idlePopupClickPending) {
+      return;
+    }
+    if (idlePopupClickCount >= IDLE_POPUP_MAX_CLICKS) {
+      return;
+    }
+    if (idlePopupClickCount > 0 && Date.now() - idlePopupLastClickAt < IDLE_POPUP_RETRY_GAP_MS) {
+      return;
+    }
+
+    idlePopupClickPending = true;
+    const waitMs = Math.round(randomBetween(IDLE_POPUP_CLICK_DELAY_MS.min, IDLE_POPUP_CLICK_DELAY_MS.max));
+    console.log(`[Content] IDLE POPUP: "Get Fresh Leads" found, clicking in ${(waitMs / 1000).toFixed(1)}s`);
+
+    setTimeout(() => {
+      idlePopupClickPending = false;
+      if (!canAutoClickIdlePopup()) {
+        return;
+      }
+      const current = findGetFreshLeadsButton();
+      if (!current) {
+        return;
+      }
+      try {
+        current.click();
+        idlePopupClickCount++;
+        idlePopupLastClickAt = Date.now();
+        console.log(`[Content] IDLE POPUP: Clicked "Get Fresh Leads" (try ${idlePopupClickCount}/${IDLE_POPUP_MAX_CLICKS})`);
+      } catch (e) {
+        console.error('[Content] IDLE POPUP: Click failed:', e);
+      }
+    }, waitMs);
   };
 
   // Use a separate variable so it's never stopped by stopAutomationTimers
@@ -3743,16 +3745,10 @@ import { startLeadManagerSync } from './leadManager/leadManagerSync';
     console.log('[Content] IDLE POPUP WATCHER: Starting (will check every 2 seconds)');
 
     // Check every 2 seconds for the "Get Fresh Leads" button
-    _idlePopupInterval = setInterval(() => {
-      // Log every check to verify it's running
-      const found = clickGetFreshLeadsButton();
-      if (found) {
-        console.log('[Content] IDLE POPUP WATCHER: Button was found and clicked!');
-      }
-    }, 2000); // 2 seconds - very aggressive
+    _idlePopupInterval = setInterval(checkIdlePopup, 2000);
 
     // Do an immediate check
-    clickGetFreshLeadsButton();
+    checkIdlePopup();
   };
 
   const stopIdlePopupWatcher = () => {
