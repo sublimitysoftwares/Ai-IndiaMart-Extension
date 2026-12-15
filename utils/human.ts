@@ -53,16 +53,21 @@ export const simulatePostClickMovement = async (element?: HTMLElement): Promise<
   simulateMouseMove();
 };
 
-export const humanScrollBy = async (distance: number): Promise<void> => {
-  window.scrollBy({ top: distance, behavior: 'auto' });
+// target: the element that scrolls the lead list; without it the window is scrolled.
+export const humanScrollBy = async (distance: number, target?: HTMLElement | null): Promise<void> => {
+  if (target) {
+    target.scrollBy({ top: distance, behavior: 'auto' });
+  } else {
+    window.scrollBy({ top: distance, behavior: 'auto' });
+  }
   simulateMouseMove();
   await delay(500); // Fixed 500ms delay for consistent 1 second per lead timing
 };
 
-export const performHumanScrollPass = async (): Promise<void> => {
+export const performHumanScrollPass = async (target?: HTMLElement | null): Promise<void> => {
   // 1 second per lead scrolling - much larger distances to ensure reaching 50 leads
   const distance = randomBetween(700, 1000); // Much larger scroll distance to cover more ground efficiently
-  await humanScrollBy(distance);
+  await humanScrollBy(distance, target);
   await delay(500); // Fixed 500ms delay to maintain 1 second per lead
 };
 

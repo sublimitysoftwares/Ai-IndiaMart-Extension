@@ -58,6 +58,8 @@ import {
   describeScheduleWindow,
   getStealthDelayMs,
   getTodayIdentifier,
+  isNightPauseTime,
+  msUntilNightPauseEnds,
 } from './utils/time';
 import {
   isElementVisible,
@@ -73,6 +75,7 @@ import {
   humanScrollBy,
   performHumanScrollPass,
 } from './utils/human';
+import { startLeadManagerSync } from './leadManager/leadManagerSync';
 
 // Wrap everything in an IIFE to prevent redeclaration errors
 (() => {
@@ -96,6 +99,9 @@ import {
   let processedLeads = new Set<string>();
   let pageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let processingTimer: ReturnType<typeof setTimeout> | null = null;
+  let nightResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  // True once this page has started its automation loops; keepalive pings then leave them running.
+  let automationStarted = false;
   let filteredLeadsCount = 0;
   let contactedLeadsCount = 0;
   let pendingContacts: Lead[] = [];
@@ -127,6 +133,10 @@ import {
       clearTimeout(processingTimer);
       processingTimer = null;
     }
+    if (nightResumeTimer) {
+      clearTimeout(nightResumeTimer);
+      nightResumeTimer = null;
+    }
     if (initialScrapeInterval) {
       clearInterval(initialScrapeInterval);
       initialScrapeInterval = null;
@@ -157,6 +167,7 @@ import {
     hasLoggedNoLeadCards = false;
     isAutoContactEnabled = false;
     isStopped = stopped;
+    automationStarted = false;
     isLeadProcessingRunning = false;
     contactInFlight = false;
     zeroBalanceDetected = false;
@@ -493,6 +504,7 @@ import {
           if (!previousState) {
             console.log('[Content] syncAutoContactState - Auto-contact newly enabled, starting loops...');
           }
+          automationStarted = true;
           startScrapeLoop();
           setupPeriodicProcessing();
           setupPeriodicRefresh();
@@ -1532,6 +1544,41 @@ import {
     return null;
   };
 
+  // IndiaMART now renders the lead cards inside their own scrolling box (.BuyLead_Wrapper_scroll)
+  // and locks page scrolling. Scrolling the window there pushes the leads off-screen and loads nothing,
+  // so auto-scroll targets the cards' scrolling parent; null means the old layout (scroll the window).
+  const getLeadScrollContainer = (): HTMLElement | null => {
+    const firstCard = document.querySelector<HTMLElement>(LEAD_CARD_SELECTORS.join(', '));
+    let el = firstCard?.parentElement || null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const overflowY = getComputedStyle(el).overflowY;
+      if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 5) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  };
+
+  const scrollLeadAreaToBottom = (container: HTMLElement | null): void => {
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
+      return;
+    }
+    const scrollHeight = Math.max(
+      document.documentElement.scrollHeight,
+      document.body.scrollHeight
+    );
+    window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+  };
+
+  // When the page itself is not user-scrollable, never leave it scrolled away from the leads.
+  const restorePageScrollIfLocked = (): void => {
+    if (window.scrollY > 0 && getComputedStyle(document.documentElement).overflowY === 'hidden') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
   const runEnsureMinimumLeadCards = async (
     maxAttempts = AUTO_SCROLL_MAX_ATTEMPTS,
     delayMs = AUTO_SCROLL_DELAY_MS
@@ -1603,18 +1650,23 @@ import {
         }
       }
 
+      // Stop scrolling once the night pause starts
+      if (isNightPauseTime()) {
+        console.log('[Content] ensureMinimumLeadCards - Night pause started, stopping scroll');
+        break;
+      }
+
+      // Re-resolve every attempt: IndiaMART re-renders the lead list while loading more cards
+      const scrollContainer = getLeadScrollContainer();
+
       // Scroll to absolute bottom more frequently to ensure we're loading all content
       if (attempt % 3 === 0) {
-        const scrollHeight = Math.max(
-          document.documentElement.scrollHeight,
-          document.body.scrollHeight
-        );
-        window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+        scrollLeadAreaToBottom(scrollContainer);
         await delay(2000); // Wait longer for content to load after scrolling to bottom
       }
 
       // 1 second per lead scrolling: always scroll down, no random checks
-      await performHumanScrollPass();
+      await performHumanScrollPass(scrollContainer);
 
       // Try clicking "Load More" button (fallback - in case button text changes)
       const clicked = attemptClickLoadMore();
@@ -1623,13 +1675,16 @@ import {
       }
 
       // Always scroll down after checking for load more button - larger distances
-      await humanScrollBy(randomBetween(700, 1000)); // Much larger scroll distance to ensure reaching 50 leads
+      await humanScrollBy(randomBetween(700, 1000), scrollContainer); // Much larger scroll distance to ensure reaching 50 leads
 
       // Scroll even more to ensure we're past any lazy-loading thresholds
-      await humanScrollBy(randomBetween(400, 600));
+      await humanScrollBy(randomBetween(400, 600), scrollContainer);
 
       // Additional scroll pass for maximum coverage
-      await humanScrollBy(randomBetween(200, 400));
+      await humanScrollBy(randomBetween(200, 400), scrollContainer);
+
+      // Load More click / scrollIntoView can still move a locked page; bring the leads back on screen
+      restorePageScrollIfLocked();
 
       // 1 second delay between attempts (approximately 1 second per lead)
       await delay(delayMs); // Fixed 1 second delay
@@ -1670,14 +1725,12 @@ import {
         // Only warn if no progress for many attempts, but keep scrolling
         if (noProgressCount > 5 && noProgressCount % 3 === 0) {
           // Try scrolling to bottom again if no progress - more aggressive
-          const scrollHeight = Math.max(
-            document.documentElement.scrollHeight,
-            document.body.scrollHeight
-          );
-          window.scrollTo({ top: scrollHeight, behavior: 'auto' });
+          const retryContainer = getLeadScrollContainer();
+          scrollLeadAreaToBottom(retryContainer);
           await delay(2500); // Wait for content to load
           // Scroll a bit more after reaching bottom
-          await humanScrollBy(randomBetween(500, 800));
+          await humanScrollBy(randomBetween(500, 800), retryContainer);
+          restorePageScrollIfLocked();
           await delay(1500);
         }
       }
@@ -1685,6 +1738,7 @@ import {
       previousCount = currentCount;
     }
 
+    restorePageScrollIfLocked();
     const finalCount = getLeadCardElements().length;
     const elapsedTime = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log('[Content] ensureMinimumLeadCards complete. finalCount:', finalCount, 'elapsedSeconds:', elapsedTime);
@@ -2904,6 +2958,32 @@ import {
     return scored.map(item => item.lead);
   };
 
+  // Night pause (00:00–06:00): no scrolling, reloads or contacting. Returns true while paused and
+  // makes sure one timer reloads the page at 06:00 to start a normal cycle.
+  const enterNightPauseIfNeeded = (): boolean => {
+    if (!isNightPauseTime()) {
+      return false;
+    }
+    if (!nightResumeTimer) {
+      const waitMs = msUntilNightPauseEnds();
+      console.log('[Content] Night pause (00:00–06:00): no scrolling or contacting, resuming in', Math.round(waitMs / 60000), 'minutes');
+      nightResumeTimer = setTimeout(async () => {
+        nightResumeTimer = null;
+        if (isStopped || !isAutoContactEnabled) {
+          return;
+        }
+        if (enterNightPauseIfNeeded()) {
+          return; // Timer fired early; a new one is scheduled
+        }
+        console.log('[Content] Night pause over, reloading to start a new cycle');
+        await captureRefreshBaselineFromCurrentPage();
+        lastRefreshTime = Date.now();
+        window.location.reload();
+      }, waitMs + 1000);
+    }
+    return true;
+  };
+
   const scheduleProcessingCycle = (immediate = false) => {
     if (processingTimer) {
       clearTimeout(processingTimer);
@@ -2951,6 +3031,9 @@ import {
 
     pageRefreshTimer = setTimeout(async () => {
       if (!isStopped && isAutoContactEnabled) {
+        if (enterNightPauseIfNeeded()) {
+          return;
+        }
         await captureRefreshBaselineFromCurrentPage();
         lastRefreshTime = Date.now();
         window.location.reload();
@@ -3010,6 +3093,12 @@ import {
       return;
     }
 
+    if (enterNightPauseIfNeeded()) {
+      lastProcessingTime = Date.now();
+      isLeadProcessingRunning = false;
+      return;
+    }
+
     if (!dailyContactStats) {
       await loadDailyContactStats();
     }
@@ -3057,6 +3146,12 @@ import {
       for (const [index, lead] of leads.entries()) {
         // Check if auto-contact was disabled during processing
         if (!isAutoContactEnabled || isStopped) {
+          break;
+        }
+
+        // A cycle that runs into the night pause stops evaluating and contacting
+        if (isNightPauseTime()) {
+          console.log('[Content] Night pause started during the cycle, stopping lead processing');
           break;
         }
 
@@ -3265,10 +3360,18 @@ import {
           pageRefreshTimer = null;
         }
 
-        // Refresh immediately (Wait 2 minutes before reloading)
+        // Wait a random 10–20 minutes before reloading for the next cycle
         lastRefreshTime = Date.now();
-        console.log('[Content] Cycle complete. Waiting 2 minutes before reload...');
-        await delay(120000);
+        const cycleWaitMs = getStealthDelayMs();
+        console.log('[Content] Cycle complete. Waiting', (cycleWaitMs / 60000).toFixed(1), 'minutes before reload...');
+        await delay(cycleWaitMs);
+        if (!isAutoContactEnabled || isStopped) {
+          return;
+        }
+        // Don't reload into the night pause; the night timer reloads at 06:00
+        if (enterNightPauseIfNeeded()) {
+          return;
+        }
         await captureRefreshBaselineFromCurrentPage();
         window.location.reload();
         return; // Exit early since page will reload
@@ -3346,7 +3449,18 @@ import {
     }
 
     if (message.type === 'ENABLE_AUTO_CONTACT') {
+      // The background keepalive re-sends this every 2 minutes. Restarting a running page would
+      // start a new scroll each time, so a running page keeps its own 10–20 minute schedule.
+      if (automationStarted && isAutoContactEnabled && !isStopped) {
+        console.log('[Content] ENABLE_AUTO_CONTACT - Already running, keeping the current schedule');
+        if (!zeroBalanceObserver && !zeroBalanceDetected) {
+          startZeroBalanceObserver();
+        }
+        sendResponse({ success: true });
+        return true;
+      }
       console.log('[Content] ENABLE_AUTO_CONTACT - Starting automation...');
+      automationStarted = true;
       isStopped = false;
       isAutoContactEnabled = true;
       stopAutomationTimers();
@@ -3483,6 +3597,10 @@ import {
       return;
     }
 
+    if (enterNightPauseIfNeeded()) {
+      return;
+    }
+
     console.log('[Content] startScrapeLoop - Starting interval...');
     let attempts = 0;
     initialScrapeInterval = setInterval(() => {
@@ -3535,9 +3653,18 @@ import {
   // ========== IDLE POPUP AUTO-CLICK HANDLER ==========
   // IndiaMART shows a popup "You've been inactive for a while!" with "Get Fresh Leads" button
   // Button HTML: <button id="Yes" class="send_quo ys_quo w_1" onclick="getFreshLeads();">Get Fresh Leads</button>
-  // This auto-clicks that button to prevent the extension from getting stuck
+  // This auto-clicks that button to prevent the extension from getting stuck.
+  // Human-like rules: only while the agent is running and outside the night pause,
+  // after a random 3–10 s wait, one normal click, at most 2 tries per popup.
 
-  const clickGetFreshLeadsButton = (): boolean => {
+  const IDLE_POPUP_CLICK_DELAY_MS = { min: 3000, max: 10000 };
+  const IDLE_POPUP_RETRY_GAP_MS = 10000;
+  const IDLE_POPUP_MAX_CLICKS = 2;
+  let idlePopupClickPending = false;
+  let idlePopupClickCount = 0;
+  let idlePopupLastClickAt = 0;
+
+  const findGetFreshLeadsButton = (): HTMLElement | null => {
     // Try multiple selectors to find the button
     const selectors = [
       'button#Yes',                          // By ID
@@ -3550,67 +3677,60 @@ import {
     ];
 
     for (const selector of selectors) {
-      const button = document.querySelector(selector) as HTMLElement;
-      if (button && button.textContent?.includes('Fresh Leads')) {
-        console.log(`[Content] IDLE POPUP: Found button with selector "${selector}" - CLICKING NOW`);
-
-        // Method 1: Direct click
-        try {
-          button.click();
-          console.log('[Content] IDLE POPUP: Click method 1 (direct click) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: Direct click failed:', e);
-        }
-
-        // Method 2: Dispatch native click event
-        try {
-          const clickEvent = new MouseEvent('click', {
-            bubbles: true,
-            cancelable: true,
-            view: window
-          });
-          button.dispatchEvent(clickEvent);
-          console.log('[Content] IDLE POPUP: Click method 2 (dispatchEvent) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: dispatchEvent failed:', e);
-        }
-
-        // Method 3: Focus and enter key
-        try {
-          button.focus();
-          const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true });
-          button.dispatchEvent(enterEvent);
-          console.log('[Content] IDLE POPUP: Click method 3 (focus+enter) executed');
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: focus+enter failed:', e);
-        }
-
-        // Method 4: Call onclick directly
-        try {
-          const btn = button as HTMLButtonElement;
-          if (btn.onclick) {
-            btn.onclick.call(btn, new PointerEvent('click'));
-            console.log('[Content] IDLE POPUP: Click method 4 (onclick) executed');
-          }
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: onclick failed:', e);
-        }
-
-        // Method 5: Try to call window.getFreshLeads() directly
-        try {
-          if (typeof (window as any).getFreshLeads === 'function') {
-            (window as any).getFreshLeads();
-            console.log('[Content] IDLE POPUP: Click method 5 (window.getFreshLeads) executed');
-          }
-        } catch (e) {
-          console.error('[Content] IDLE POPUP: window.getFreshLeads failed:', e);
-        }
-
-        return true;
+      const button = document.querySelector(selector) as HTMLElement | null;
+      // Only a visible button counts as an open popup
+      if (button && button.textContent?.includes('Fresh Leads') && button.getClientRects().length > 0) {
+        return button;
       }
     }
 
-    return false;
+    return null;
+  };
+
+  const canAutoClickIdlePopup = (): boolean =>
+    isAutoContactEnabled && !isStopped && !isNightPauseTime();
+
+  const checkIdlePopup = () => {
+    const button = findGetFreshLeadsButton();
+    if (!button) {
+      // Popup is gone: reset so the next popup gets its own tries
+      idlePopupClickCount = 0;
+      return;
+    }
+
+    // Agent stopped or night pause: leave the popup for the user (6 AM resume reloads the page)
+    if (!canAutoClickIdlePopup() || idlePopupClickPending) {
+      return;
+    }
+    if (idlePopupClickCount >= IDLE_POPUP_MAX_CLICKS) {
+      return;
+    }
+    if (idlePopupClickCount > 0 && Date.now() - idlePopupLastClickAt < IDLE_POPUP_RETRY_GAP_MS) {
+      return;
+    }
+
+    idlePopupClickPending = true;
+    const waitMs = Math.round(randomBetween(IDLE_POPUP_CLICK_DELAY_MS.min, IDLE_POPUP_CLICK_DELAY_MS.max));
+    console.log(`[Content] IDLE POPUP: "Get Fresh Leads" found, clicking in ${(waitMs / 1000).toFixed(1)}s`);
+
+    setTimeout(() => {
+      idlePopupClickPending = false;
+      if (!canAutoClickIdlePopup()) {
+        return;
+      }
+      const current = findGetFreshLeadsButton();
+      if (!current) {
+        return;
+      }
+      try {
+        current.click();
+        idlePopupClickCount++;
+        idlePopupLastClickAt = Date.now();
+        console.log(`[Content] IDLE POPUP: Clicked "Get Fresh Leads" (try ${idlePopupClickCount}/${IDLE_POPUP_MAX_CLICKS})`);
+      } catch (e) {
+        console.error('[Content] IDLE POPUP: Click failed:', e);
+      }
+    }, waitMs);
   };
 
   // Use a separate variable so it's never stopped by stopAutomationTimers
@@ -3625,16 +3745,10 @@ import {
     console.log('[Content] IDLE POPUP WATCHER: Starting (will check every 2 seconds)');
 
     // Check every 2 seconds for the "Get Fresh Leads" button
-    _idlePopupInterval = setInterval(() => {
-      // Log every check to verify it's running
-      const found = clickGetFreshLeadsButton();
-      if (found) {
-        console.log('[Content] IDLE POPUP WATCHER: Button was found and clicked!');
-      }
-    }, 2000); // 2 seconds - very aggressive
+    _idlePopupInterval = setInterval(checkIdlePopup, 2000);
 
     // Do an immediate check
-    clickGetFreshLeadsButton();
+    checkIdlePopup();
   };
 
   const stopIdlePopupWatcher = () => {
@@ -3677,4 +3791,7 @@ import {
       startIdlePopupWatcher(); // Start watching for idle popup even on error
       syncAutoContactState();
     });
+
+  // Independent of the BuyLeads automation above: read-only collection for the Excel export.
+  startLeadManagerSync();
 })(); // End of IIFE

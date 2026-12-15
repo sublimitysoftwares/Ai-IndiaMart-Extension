@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IndiaMART Agent LLD</title>
+<meta name="claude:search" content="Low-level design of the IndiaMART Agent Chrome extension. Shows the per-lead decision pipeline, the exact filter rules, the contact steps, data shapes, messages, storage keys, timers and the main functions with their line numbers. Laid out like an engineering datasheet with one large pipeline diagram and reference tables.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+/* VOICE work: a reference sheet an engineer keeps open while reading the code
+   IDEA the inside page of an engineering datasheet, after the overview page (the HLD)
+   PICTURE the per-lead pipeline: nine gates in a row, each exit dropping to what gets saved
+   COLOUR white ground, cobalt strip and accent, pale blue zones, red only for open issues, green tick for fixed
+   TYPE Space Grotesk 600 headings + Inter text
+   LAYOUT strip with title and figures, pipeline full width, then reference tables two-up on laptop, stacked on phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0f1f,#e6eaff);--mute:light-dark(#4a5170,#a3abcf);--co:light-dark(#1240e0,#7d9bff);--pale:light-dark(#eef2ff,#141a33);--line:light-dark(#c9d2f0,#2b3560);--red:light-dark(#c8102e,#ff7a7a);--ok:light-dark(#137a3a,#5fd38a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,48px);text-wrap:balance}
+h2{font-size:26px;margin-bottom:6px}
+h3{font-size:18px;margin:22px 0 8px}
+p{margin:0 0 10px;max-width:72ch}
+code{font:13px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;color:var(--mute)}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:#1240e0;color:#fff}
+.strip p{color:#dfe6ff;font-size:17px;margin-top:12px}
+.strip code{color:#fff}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));margin-top:26px;border-top:1px solid #6d88f0}
+.figs div{padding:12px 16px 0 0}
+.figs b{display:block;font:600 clamp(30px,4vw,40px)/1 "Space Grotesk",sans-serif}
+.figs span{font-size:14px;color:#dfe6ff}
+nav.scroll{display:flex;gap:6px;padding:12px max(5vw,16px);border-bottom:1px solid var(--line);white-space:nowrap}
+nav a{flex:none;color:var(--co);text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:600;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--pale);outline:2px solid var(--co)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;background:var(--bg);z-index:2}}
+.scroll{overflow-x:auto}
+.dia{color:var(--ink)}
+.dia svg{display:block;width:100%;min-width:900px;height:auto}
+.bx{fill:var(--pale);stroke:var(--line);stroke-width:1.5}
+.hl{fill:var(--co)}
+.ex{fill:var(--bg);stroke:var(--line);stroke-width:1.5;stroke-dasharray:5 4}
+.ln{stroke:currentColor;stroke-width:1.8;fill:none}
+.lg{stroke:var(--mute);stroke-width:1.5;fill:none}
+.t1{font:600 15px "Space Grotesk",Inter,sans-serif;fill:currentColor}
+.tw{font:600 15px "Space Grotesk",Inter,sans-serif;fill:#fff}
+.t2{font:13px Inter,sans-serif;fill:var(--mute)}
+.tl{font:600 12px Inter,sans-serif;fill:var(--co)}
+figure{margin:0}
+figcaption{font-size:15px;color:var(--mute);margin-top:12px;max-width:85ch}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0}
+td{border-bottom:1px solid var(--line);padding:8px 10px 8px 0;vertical-align:top}
+td code{white-space:nowrap}
+.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+.alt{background:var(--pale)}
+.alt td{border-color:color-mix(in srgb,var(--line) 70%,transparent)}
+ol.steps{margin:0;padding-left:1.4em}
+ol.steps li{padding:6px 0;border-bottom:1px solid var(--line)}
+ol.steps li span{display:block;font-size:14px;color:var(--mute)}
+.fail{color:var(--red);font-weight:600}
+.fixed td:first-child{color:var(--ok);font-weight:600}
+.open td:first-child{color:var(--red);font-weight:600}
+.note{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;font-weight:600;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band strip">
+<div class="wrap">
+<h1>IndiaMART Agent: low-level design</h1>
+<p>The inside view. How one lead travels through the code, the exact rules, the data shapes, the messages and the timers. Every line number points to <code>content.ts</code> unless another file is named.</p>
+<div class="figs">
+<div><b>9</b><span>gates per lead</span></div>
+<div><b>5</b><span>filter checks</span></div>
+<div><b>10</b><span>steps to contact</span></div>
+<div><b>17</b><span>storage keys</span></div>
+<div><b>3,797</b><span>lines in content.ts</span></div>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#pipeline">Lead pipeline</a><a href="#filter">Filter rules</a><a href="#contact">Contact steps</a><a href="#functions">Functions</a><a href="#data">Data shapes</a><a href="#messages">Messages</a><a href="#storage">Storage</a><a href="#timers">Timers</a><a href="#startup">Startup</a><a href="#issues">Issues</a>
+</nav>
+
+<section class="band" id="pipeline">
+<div class="wrap">
+<h2>What happens to one lead</h2>
+<p>Inside <code>processLeadsWithFiltering</code> (line 3074), every scraped lead walks left to right. It drops out at the first gate that stops it, and the box under that gate says what gets saved.</p>
+<figure class="dia">
+<div class="scroll">
+<svg viewBox="0 0 1240 280" role="img" aria-label="Pipeline for one lead: scraped lead, seen before, random skip, reading delay, contacted in 10 days, on expired list, passes 5 filters, under 5 today, contact flow. Skips save nothing, a failed filter saves to the rejected log, a full day saves as STORED, and a successful contact saves as CONTACTED.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<g id="nodes"></g>
+</svg>
+</div>
+<figcaption>The straight line is the "keep going" path. A lead that is skipped is not marked as done, so it gets another chance next cycle. Loop: lines 3146-3271.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt" id="filter">
+<div class="wrap">
+<div class="grid2">
+<div>
+<h2>The 5 filter checks</h2>
+<p><code>applyIntelligentFilter</code>, lines 2847-2944. Checks run in this order and stop at the first fail.</p>
+<table class="stack">
+<thead><tr><th>Check</th><th>Passes when</th><th>Reject reason</th></tr></thead>
+<tbody>
+<tr><td>1. Keyword</td><td>Title contains one of your keywords. No keywords set means every lead fails</td><td>No matching keywords found in title</td></tr>
+<tr><td>2. State</td><td>Last part of location ("City, State") is an Indian state. Empty location passes</td><td>State "X" not in Indian states list</td></tr>
+<tr><td>3. Quantity</td><td>Quantity number is at least your minimum. Unit is not enforced</td><td>Quantity must be ≥ N</td></tr>
+<tr><td>4. Category</td><td>Only checked if you set categories and the lead has one</td><td>Category not in allowed list</td></tr>
+<tr><td>5. Order value</td><td>Only checked if your minimum is above 0 and a value was found. Uses the top of the range</td><td>Order value &lt; ₹N</td></tr>
+</tbody>
+</table>
+</div>
+<div>
+<h2>Where the rule values come from</h2>
+<p>From your popup settings only (lines 2676-2779). The defaults in <code>constants/filters.ts</code> are imported but not used for filtering.</p>
+<table class="stack">
+<thead><tr><th>Setting</th><th>If you set nothing</th><th>Storage key</th></tr></thead>
+<tbody>
+<tr><td>Keywords</td><td>Empty, so nothing passes</td><td><code>indiamart_filter_keywords</code></td></tr>
+<tr><td>Categories</td><td>Empty, check skipped</td><td><code>indiamart_filter_categories</code></td></tr>
+<tr><td>Min quantity</td><td class="num">0 pieces (line 2538)</td><td><code>indiamart_filter_quantity</code></td></tr>
+<tr><td>Min order value</td><td class="num">₹0, check skipped (2539)</td><td><code>indiamart_filter_order_value</code></td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:12px">A passed lead also gets a random 1, 5 or 10 minute "next contact delay" (lines 2940-2944). It is returned but not used to wait.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="contact">
+<div class="wrap">
+<div class="grid2">
+<div>
+<h2>Contact steps</h2>
+<p><code>performContactFlow</code>, lines 2047-2529. Any red exit returns a failure. Only the expired case saves anything.</p>
+<ol class="steps">
+<li>Stop if auto-contact is off<span>line 2048, checked again between steps</span></li>
+<li>Find the exact card for this lead<span>line 2057. <b class="fail">Fail:</b> no matching card</span></li>
+<li>Find "Contact Buyer Now" inside that card<span>line 2121. <b class="fail">Fail:</b> button not found</span></li>
+<li>Check the button belongs to this lead<span>line 2243</span></li>
+<li>Block link navigation, then one normal click<span>lines 2294-2300</span></li>
+<li>Expired or already taken by other sellers?<span>lines 2331-2356. <b class="fail">Fail:</b> added to the skip list and the rejected log as "Lead Expired"</span></li>
+<li>Message: IndiaMART's pre-filled text is used<span>custom message code is commented out, lines 2359-2364</span></li>
+<li>Wait for the Send Reply button<span>line 2366. <b class="fail">Fail:</b> not found (2398)</span></li>
+<li>Click Send Reply and wait for the success sign<span>line 2514. <b class="fail">Fail:</b> no confirmation</span></li>
+<li>Return success<span>line 2529. Then count +1 and save as CONTACTED (3239-3240)</span></li>
+</ol>
+</div>
+<div>
+<h2>Popups it handles on the way</h2>
+<table class="stack">
+<thead><tr><th>Popup on IndiaMART</th><th>Function</th><th>Line</th></tr></thead>
+<tbody>
+<tr><td>Lead expired</td><td><code>detectExpiredLeadModal</code>, <code>dismissExpiredLeadModal</code></td><td class="num">904, 1169</td></tr>
+<tr><td>Already purchased</td><td><code>detectAlreadyPurchasedDialog</code>, <code>dismissAlreadyPurchasedDialog</code></td><td class="num">1070, 1126</td></tr>
+<tr><td>Screen after sending</td><td><code>dismissPostSendFinalScreen</code></td><td class="num">1350</td></tr>
+<tr><td>BuyLead balance 0</td><td><code>detectZeroBalancePopup</code>, <code>handleZeroBalanceDetected</code></td><td class="num">1335, 1432</td></tr>
+<tr><td>"Get Fresh Leads" idle popup</td><td><code>checkIdlePopup</code></td><td class="num">3693</td></tr>
+</tbody>
+</table>
+<h3>Selectors it depends on</h3>
+<p>All in <code>constants/selectors.ts</code>. Lead cards use 12 fallback selectors such as <code>div.BuyLdC_cont</code> (lines 3-16). Buttons are found by text: "Contact Buyer Now" (18) and "Send Reply" (20). If IndiaMART renames these, scraping or contacting stops.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="functions">
+<div class="wrap">
+<h2>Main functions by job</h2>
+<p>The content script has about 80 functions inside one wrapper. These are the ones that matter.</p>
+<table class="stack">
+<thead><tr><th>Job</th><th>Function</th><th>Line</th><th>Does</th></tr></thead>
+<tbody id="fn"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="data">
+<div class="wrap">
+<h2>Data shapes</h2>
+<div class="grid2">
+<div>
+<h3>Lead (types/Lead.ts:1-22)</h3>
+<table class="stack">
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>leadId</code></td><td>Stable id built from the card (<code>buildLeadId</code>, 1766)</td></tr>
+<tr><td><code>companyName</code>, <code>enquiryTitle</code>, <code>requirement</code></td><td>Who is buying and what</td></tr>
+<tr><td><code>location</code></td><td>"City, State", used by check 2</td></tr>
+<tr><td><code>quantity</code>, <code>quantityRaw</code></td><td>Parsed number and original text</td></tr>
+<tr><td><code>category</code></td><td>Used by check 4</td></tr>
+<tr><td><code>probableOrderValueMin</code> / <code>Max</code></td><td>Parsed rupee range, used by check 5</td></tr>
+<tr><td><code>cardIndex</code></td><td>Position on the page, used to find the card again</td></tr>
+<tr><td><code>timestamp</code>, <code>contactInfo</code></td><td>When posted, contact text from the card</td></tr>
+</tbody>
+</table>
+</div>
+<div>
+<h3>Other records</h3>
+<table class="stack">
+<thead><tr><th>Record</th><th>Fields</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Daily stats</td><td><code>date</code>, <code>dayOfWeek</code>, <code>count</code>, <code>limit</code> (always 5)</td><td class="num">2556-2565</td></tr>
+<tr><td>Passed log entry</td><td><code>lead</code>, <code>filterReason</code>, <code>timestamp</code>, <code>dateString</code>, <code>status</code> (CONTACTED or STORED)</td><td class="num">375-381</td></tr>
+<tr><td>Rejected log entry</td><td><code>lead</code>, <code>rejectionReason</code>, <code>timestamp</code>, <code>dateString</code></td><td class="num">447-452</td></tr>
+<tr><td>Filter result</td><td><code>passed</code>, <code>reason</code>, <code>nextContactDelayMinutes</code></td><td class="num">2847</td></tr>
+<tr><td>Saved agent state</td><td><code>enabled</code>, <code>stopped</code></td><td><code>stateManager.ts:33-36</code></td></tr>
+<tr><td>Suspension</td><td><code>active</code>, <code>resumeAt</code>, <code>restoreAutoContact</code></td><td><code>messageHandlers.ts:336-340</code></td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:12px">Logs avoid duplicates with an MD5-based key per lead (<code>buildStableLeadLogKeys</code>, line 312).</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="messages">
+<div class="wrap">
+<h2>Messages that are actually used</h2>
+<p>Names live in <code>constants/messages.ts</code>. The background routes them in <code>messageHandlers.ts:438-478</code>; the tab listens at line 3413; the popup listens at <code>App.tsx:372</code>.</p>
+<table class="stack">
+<thead><tr><th>Message</th><th>From → to</th><th>Carries</th><th>Handled at</th></tr></thead>
+<tbody>
+<tr><td><code>START_AGENT</code></td><td>Popup → background</td><td>nothing; reply has flags, leads, daily stats</td><td><code>messageHandlers.ts:36</code></td></tr>
+<tr><td><code>ENABLE_AUTO_CONTACT</code></td><td>Popup → background → tab</td><td>nothing</td><td><code>messageHandlers.ts:120</code>, tab 3451</td></tr>
+<tr><td><code>DISABLE_AUTO_CONTACT</code></td><td>Popup → background → tab</td><td>nothing</td><td><code>messageHandlers.ts:141</code>, tab 3481</td></tr>
+<tr><td><code>STOP_AGENT</code></td><td>Popup → background → tab</td><td>nothing</td><td><code>messageHandlers.ts:162</code>, tab 3490</td></tr>
+<tr><td><code>GET_AGENT_STATUS</code></td><td>Tab or popup → background</td><td>reply: active, stopped, enabled, stats</td><td><code>messageHandlers.ts:250</code></td></tr>
+<tr><td><code>FILTERED_LEADS_DATA</code></td><td>Tab → background → popup</td><td>all leads, passed leads, filters, cycle summary</td><td><code>messageHandlers.ts:215</code>, <code>App.tsx:256</code></td></tr>
+<tr><td><code>DAILY_CONTACT_STATS</code></td><td>Tab → background → popup</td><td>daily stats</td><td><code>messageHandlers.ts:267</code></td></tr>
+<tr><td><code>DAILY_CONTACT_LIMIT_REACHED</code></td><td>Tab → background → popup</td><td>daily stats; shows a notification</td><td><code>messageHandlers.ts:282</code></td></tr>
+<tr><td><code>BUY_LEAD_BALANCE_ZERO</code></td><td>Tab → background</td><td>nothing; starts the midnight pause</td><td><code>messageHandlers.ts:315</code></td></tr>
+<tr><td><code>AUTOMATION_BACKOFF</code></td><td>Tab → background → popup</td><td>resume time</td><td><code>messageHandlers.ts:300</code></td></tr>
+<tr><td><code>FILTER_KEYWORDS_UPDATED</code></td><td>Popup → tab</td><td>nothing; tab reloads filters</td><td>tab 3514</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="storage">
+<div class="wrap">
+<h2>Every storage key</h2>
+<p>All in <code>chrome.storage.local</code>. Names from <code>constants/storage.ts:3-19</code>, plus one defined at line 122.</p>
+<table class="stack">
+<thead><tr><th>Key</th><th>Holds</th><th>Written by</th></tr></thead>
+<tbody>
+<tr><td><code>indiamart_filter_*</code> (4 keys)</td><td>Keywords, categories, quantity, order value</td><td>Popup</td></tr>
+<tr><td><code>indiamart_agent_state</code></td><td><code>{ enabled, stopped }</code></td><td>Background</td></tr>
+<tr><td><code>indiamart_buylead_suspension</code></td><td>Zero-balance pause and resume time</td><td>Background</td></tr>
+<tr><td><code>indiamart_daily_contact_stats</code></td><td>Today's count and limit</td><td>Tab</td></tr>
+<tr><td><code>indiamart_passed_leads_log</code></td><td>Passed leads; also read for the 10-day check (2648-2672)</td><td>Tab</td></tr>
+<tr><td><code>indiamart_rejected_leads_log</code></td><td>Rejected leads with reasons</td><td>Tab</td></tr>
+<tr><td><code>indiamart_skipped_leads</code></td><td>Expired or taken leads to never try again</td><td>Tab</td></tr>
+<tr><td><code>indiamart_refresh_baseline_lead_ids</code></td><td>Lead ids seen just before a reload</td><td>Tab</td></tr>
+<tr><td><code>indiamart_leads_cache</code>, <code>_filtered_leads_cache</code>, <code>_contacted_leads_cache</code></td><td>What the popup shows when reopened</td><td>Popup, tab</td></tr>
+<tr><td><code>indiamart_lead_manager_records</code>, <code>_sync_state</code></td><td>Contacts for the Excel export</td><td>Lead Manager sync</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band alt" id="timers">
+<div class="wrap">
+<h2>Timers and triggers</h2>
+<table class="stack">
+<thead><tr><th>What</th><th>When</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Next cycle and page reload</td><td class="num">random 10-20 min</td><td><code>utils/time.ts:36-39</code></td></tr>
+<tr><td>Night pause, nothing runs</td><td class="num">12 AM - 6 AM</td><td><code>constants/timing.ts:11</code></td></tr>
+<tr><td>Scroll to load leads, give up after</td><td class="num">5 min</td><td><code>constants/timing.ts:17</code></td></tr>
+<tr><td>First scrape retries</td><td class="num">every 1 s, 15 tries</td><td><code>constants/timing.ts:3-4</code></td></tr>
+<tr><td>Reading delay per lead</td><td class="num">1-5 s</td><td><code>constants/timing.ts:35-38</code></td></tr>
+<tr><td>Gap between leads</td><td class="num">0.5-1.5 s</td><td>line 3264</td></tr>
+<tr><td>Error backoff</td><td class="num">3 errors / 10 min → 5-10 min</td><td><code>constants/timing.ts:19-22</code></td></tr>
+<tr><td>"Get Fresh Leads" check</td><td class="num">every 2 s; click after 3-10 s; max 2 tries</td><td>lines 3660-3662, 3748</td></tr>
+<tr><td>Background keepalive</td><td class="num">every 2 min</td><td><code>background.ts:26</code></td></tr>
+<tr><td>Lead Manager sync</td><td class="num">every 3 min, first after 20 s</td><td><code>leadManagerSync.ts:9-10</code></td></tr>
+<tr><td>Tab becomes visible again</td><td class="num">run a cycle after 1 s</td><td>line 3388</td></tr>
+<tr><td>Filter settings saved</td><td class="num">reload filters at once</td><td>line 3765</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="startup">
+<div class="wrap">
+<h2>Startup order</h2>
+<div class="grid2">
+<div>
+<h3>Background (background/background.ts)</h3>
+<ol class="steps">
+<li>Load saved agent state and suspension<span>lines 38-41</span></li>
+<li>If paused for zero balance: set the resume alarm and badge<span>lines 43-45</span></li>
+<li>Make sure the 2-minute keepalive alarm exists<span>line 53</span></li>
+<li>Listen for alarms and messages<span>lines 59, 96</span></li>
+</ol>
+</div>
+<div>
+<h3>Tab (content.ts)</h3>
+<ol class="steps">
+<li>Exit if already loaded in this tab<span>lines 85-91</span></li>
+<li>Listen for messages, tab focus, settings changes<span>lines 3388, 3413, 3765</span></li>
+<li>Load filters, skip list, daily stats, contact history<span>line 3783</span></li>
+<li>Start zero-balance watcher, Fresh Leads watcher, ask background for state<span>lines 3784-3793</span></li>
+<li>Start Lead Manager sync<span>line 3796</span></li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="issues">
+<div class="wrap">
+<h2>Code-level issues</h2>
+<table class="stack">
+<thead><tr><th>Status</th><th>Issue</th><th>Where</th></tr></thead>
+<tbody>
+<tr class="fixed"><td>Fixed</td><td>Fresh Leads clicker now waits 3-10 s, clicks once, max 2 tries, and respects Stop and the night pause (commit ec6b648)</td><td class="num">3653-3761</td></tr>
+<tr class="open"><td>Open</td><td><code>AUTO_CONTACT_SUCCESS</code> is never sent, so the success notification never shows</td><td><code>messageHandlers.ts:186</code></td></tr>
+<tr class="open"><td>Open</td><td>12 message handlers with no sender (9 in the tab, 3 in the background)</td><td class="num">3421-3581</td></tr>
+<tr class="open"><td>Open</td><td>The processing lock is held during the 10-20 min wait, so other triggers are ignored then</td><td class="num">3366, 3380</td></tr>
+<tr class="open"><td>Open</td><td>Custom reply message code is commented out but still in the file</td><td class="num">1211, 2359-2403</td></tr>
+<tr class="open"><td>Open</td><td>Background folder is not type-checked by <code>tsc</code></td><td><code>tsconfig.json:25</code></td></tr>
+<tr class="open"><td>Open</td><td>All logic in one 3,797-line file; split into modules is pending</td><td><code>content.ts</code></td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:16px">Built from branch <code>phase-lead-data</code> at commit <code>ec6b648</code>.</p>
+</div>
+</section>
+
+<script>
+{
+const gates=[
+ ["Scraped","lead","",1],
+ ["Seen","before?","yes: skip"],
+ ["Random","skip?","yes: skip"],
+ ["Reading","delay 1-5 s",""],
+ ["Contacted","in 10 days?","yes: skip"],
+ ["On expired","list?","yes: skip"],
+ ["Passes","5 filters?","no: rejected log"],
+ ["Under 5","today?","no: STORED log"],
+ ["Contact","flow","ok: CONTACTED log",1]
+];
+const W=115,H=60,G=135,X0=20,Y=50;
+let s="";
+gates.forEach((g,i)=>{
+ const x=X0+i*G,cx=x+W/2,hi=g[3];
+ s+=`<rect class="${hi?"hl":"bx"}" x="${x}" y="${Y}" width="${W}" height="${H}" rx="8"/>`;
+ s+=`<text class="${hi?"tw":"t1"}" x="${cx}" y="${Y+25}" text-anchor="middle">${g[0]}</text>`;
+ s+=`<text class="${hi?"tw":"t1"}" x="${cx}" y="${Y+45}" text-anchor="middle">${g[1]}</text>`;
+ if(i<gates.length-1)s+=`<line class="ln" x1="${x+W}" y1="${Y+H/2}" x2="${x+G-4}" y2="${Y+H/2}" marker-end="url(#ah)"/>`;
+ if(g[2]){
+  s+=`<line class="lg" x1="${cx}" y1="${Y+H}" x2="${cx}" y2="${Y+H+56}" marker-end="url(#ah)"/>`;
+  s+=`<rect class="ex" x="${x}" y="${Y+H+60}" width="${W}" height="44" rx="6"/>`;
+  const [a,b]=g[2].split(": ");
+  s+=`<text class="tl" x="${cx}" y="${Y+H+78}" text-anchor="middle">${a}</text>`;
+  s+=`<text class="t2" x="${cx}" y="${Y+H+96}" text-anchor="middle">${b}</text>`;
+ }
+});
+s+=`<text class="t2" x="${X0}" y="30">checked in this order, left to right</text>`;
+s+=`<text class="t2" x="${X0+8*G}" y="${Y+H+128}" text-anchor="start">fail: nothing saved</text>`;
+document.getElementById("nodes").innerHTML=s;
+
+const fns=[
+ ["Scrape","getLeadCardElements","1283","Finds lead cards, also inside shadow roots"],
+ ["Scrape","ensureMinimumLeadCards","1751","Scrolls until about 75 cards load"],
+ ["Scrape","extractLead","1852","Turns one card into a Lead"],
+ ["Scrape","buildLeadId","1766","Makes a stable id for the lead"],
+ ["Scrape","scrapeLeads","2033","Runs the three above for the whole page"],
+ ["Filter","loadFilterConfig","2676","Reads your settings from storage"],
+ ["Filter","applyIntelligentFilter","2847","Runs the 5 checks"],
+ ["Contact","performContactFlow","2047","The 10 contact steps"],
+ ["Contact","locateContactButton","665","Finds Contact Buyer Now"],
+ ["Contact","findSendReplyButton","784","Finds Send Reply"],
+ ["Contact","waitForSendReplyConfirmation","876","Waits for proof the reply went"],
+ ["Contact","triggerRobustClick","589","Click helper with fallbacks"],
+ ["Limits","canContactMoreToday","2604","Under 5 and not in backoff?"],
+ ["Limits","incrementDailyContactCount","2617","Count +1 and save"],
+ ["Limits","wasLeadContactedRecently","2668","Contacted in the last 10 days?"],
+ ["Limits","registerAutomationError","179","Counts errors, starts backoff"],
+ ["Logs","storePassedLead","369","Saves CONTACTED or STORED"],
+ ["Logs","storeRejectedLead","442","Saves with the reject reason"],
+ ["Logs","addSkippedLead","1042","Adds to the never-again list"],
+ ["Loop","processLeadsWithFiltering","3074","One full cycle"],
+ ["Loop","startScrapeLoop","3592","First scrape with retries"],
+ ["Loop","scheduleRefreshCycle","3020","Plans the next 10-20 min reload"],
+ ["Loop","enterNightPauseIfNeeded","2963","Sleeps until 6 AM at night"],
+ ["Watch","startZeroBalanceObserver","1447","Watches for balance 0"],
+ ["Watch","checkIdlePopup","3693","Handles Get Fresh Leads"],
+ ["Background","handleMessage","messageHandlers.ts:438","Routes every message"],
+ ["Background","handleStartAgent","messageHandlers.ts:36","Opens tab, injects script"],
+ ["Background","injectScript","messageHandlers.ts:410","Loads content.js into the tab"],
+ ["Background","handleBuyLeadBalanceZero","messageHandlers.ts:315","Pauses until midnight"],
+ ["Background","persistAutoContactState","stateManager.ts:38","Saves enabled and stopped"],
+ ["Popup","handleStartAgent","useAgentState.ts:28","Start button logic"],
+ ["Popup","messageListener","App.tsx:372","Updates the screen from messages"]
+];
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById("fn").innerHTML=fns.map(f=>`<tr><td>${esc(f[0])}</td><td><code>${esc(f[1])}</code></td><td class="num"><code>${esc(f[2])}</code></td><td>${esc(f[3])}</td></tr>`).join("");
+}
+</script>
+</body>
+</html>

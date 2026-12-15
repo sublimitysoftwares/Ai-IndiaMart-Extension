@@ -13,6 +13,9 @@ import { SettingsPanel } from './components/Settings/SettingsPanel';
 import { LeadsList } from './components/LeadsList/LeadsList';
 import { FilterDetails } from './components/LeadsList/FilterDetails';
 import { LoadingSpinner } from './components/LoadingStates/LoadingSpinner';
+import { STORAGE_KEYS } from './constants/storage';
+import { buildLeadManagerXlsx } from './leadManager/leadManagerExport';
+import type { LeadManagerSyncState } from './leadManager/leadManagerExport';
 
 const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
@@ -22,6 +25,8 @@ const App: React.FC = () => {
   // ========== SCRAPE-ONLY MODE: State for passed/rejected leads log ==========
   const [passedLeadsCount, setPassedLeadsCount] = useState(0);
   const [rejectedLeadsCount, setRejectedLeadsCount] = useState(0);
+  const [leadManagerCount, setLeadManagerCount] = useState(0);
+  const [leadManagerSync, setLeadManagerSync] = useState<LeadManagerSyncState | null>(null);
 
   // Use custom hooks for state management
   const {
@@ -387,9 +392,11 @@ const App: React.FC = () => {
   useEffect(() => {
     const loadLeadsCounts = () => {
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        chrome.storage.local.get(['indiamart_passed_leads_log', 'indiamart_rejected_leads_log'], (result) => {
+        chrome.storage.local.get(['indiamart_passed_leads_log', 'indiamart_rejected_leads_log', STORAGE_KEYS.LEAD_MANAGER_RECORDS, STORAGE_KEYS.LEAD_MANAGER_SYNC_STATE], (result) => {
           setPassedLeadsCount((result['indiamart_passed_leads_log'] || []).length);
           setRejectedLeadsCount((result['indiamart_rejected_leads_log'] || []).length);
+          setLeadManagerCount((result[STORAGE_KEYS.LEAD_MANAGER_RECORDS] || []).length);
+          setLeadManagerSync(result[STORAGE_KEYS.LEAD_MANAGER_SYNC_STATE] || null);
         });
       }
     };
@@ -436,6 +443,18 @@ const App: React.FC = () => {
     }
   };
   // ========== END SCRAPE-ONLY MODE ==========
+
+  const handleExportLeadManager = () => {
+    chrome.storage.local.get(STORAGE_KEYS.LEAD_MANAGER_RECORDS, (result) => {
+      const blob = new Blob([buildLeadManagerXlsx(result[STORAGE_KEYS.LEAD_MANAGER_RECORDS] || []) as BlobPart], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `lead_manager_leads_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+    });
+  };
 
   // Handler functions are provided by hooks (useAgentState and useFilterConfig)
 
@@ -584,6 +603,21 @@ const App: React.FC = () => {
           >
             Clear Rejected
           </button>
+          <div className="w-full h-1"></div>
+          <button
+            onClick={handleExportLeadManager}
+            disabled={leadManagerCount === 0}
+            className="px-3 py-1 text-xs bg-teal-600 hover:bg-teal-700 disabled:bg-gray-500 disabled:cursor-not-allowed text-white rounded-md"
+          >
+            Export Lead Manager Excel ({leadManagerCount})
+          </button>
+          <span className={`w-full text-xs ${leadManagerSync?.lastError ? 'text-red-400' : 'text-gray-400'}`}>
+            {!leadManagerSync
+              ? 'Lead Manager sync: starts when an IndiaMART tab is open'
+              : leadManagerSync.lastError
+                ? `Lead Manager sync problem: ${leadManagerSync.lastError}`
+                : `Lead Manager last synced: ${new Date(leadManagerSync.lastSuccessAt).toLocaleTimeString()}`}
+          </span>
         </div>
       </header>
       <main>

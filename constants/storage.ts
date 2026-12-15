@@ -14,6 +14,8 @@ export const STORAGE_KEYS = {
   PASSED_LEADS_LOG: 'indiamart_passed_leads_log',
   REJECTED_LEADS_LOG: 'indiamart_rejected_leads_log',
   AGENT_STATE: 'indiamart_agent_state',
+  LEAD_MANAGER_RECORDS: 'indiamart_lead_manager_records',
+  LEAD_MANAGER_SYNC_STATE: 'indiamart_lead_manager_sync_state',
 } as const;
 
 // Legacy aliases for backward compatibility

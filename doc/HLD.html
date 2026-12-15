@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IndiaMART Agent HLD</title>
+<meta name="claude:search" content="High-level design of the IndiaMART Agent Chrome extension. Shows its three runtime parts, how they talk, where data is stored, the requirements found in the code, one working cycle and the known weak spots. Laid out like an engineering datasheet with a system diagram, tables and a route of steps.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+/* VOICE work: a technical design doc for one engineer learning the system
+   IDEA an engineering datasheet for a small device with three parts
+   PICTURE one large system diagram: seller, popup, background, content script, IndiaMART, shared storage
+   COLOUR white ground, cobalt title strip and accent, pale blue zones, red only for weak spots
+   TYPE Space Grotesk 600 for headings + Inter for text
+   LAYOUT strip with title and key figures, diagram full width under it, then tables in a grid; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0f1f,#e6eaff);--mute:light-dark(#4a5170,#a3abcf);--co:light-dark(#1240e0,#7d9bff);--pale:light-dark(#eef2ff,#141a33);--line:light-dark(#c9d2f0,#2b3560);--red:light-dark(#c8102e,#ff7a7a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,48px);text-wrap:balance}
+h2{font-size:26px;margin-bottom:6px}
+h3{font-size:18px;margin-bottom:6px}
+p{margin:0 0 10px;max-width:70ch}
+code{font:13px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;color:var(--mute)}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:#1240e0;color:#fff}
+.strip p{color:#dfe6ff;font-size:17px;margin-top:12px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:0;margin-top:26px;border-top:1px solid #6d88f0}
+.figs div{padding:12px 16px 0 0}
+.figs b{display:block;font:600 clamp(30px,4vw,40px)/1 "Space Grotesk",sans-serif}
+.figs span{font-size:14px;color:#dfe6ff}
+nav.scroll{display:flex;gap:8px;padding:12px max(5vw,16px);border-bottom:1px solid var(--line);white-space:nowrap}
+nav a{flex:none;color:var(--co);text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:600;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--pale);outline:2px solid var(--co)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;background:var(--bg);z-index:2}}
+.scroll{overflow-x:auto}
+.dia{color:var(--ink)}
+.dia svg{display:block;width:100%;min-width:820px;height:auto}
+.bx{fill:var(--pale);stroke:var(--line);stroke-width:1.5}
+.hl{fill:var(--co)}
+.ext{fill:none;stroke:var(--co);stroke-width:2;stroke-dasharray:6 4}
+.ln{stroke:currentColor;stroke-width:1.8;fill:none}
+.t1{font:600 17px "Space Grotesk",Inter,sans-serif;fill:currentColor}
+.t2{font:13px Inter,sans-serif;fill:var(--mute)}
+.tw{font:600 17px "Space Grotesk",Inter,sans-serif;fill:#fff}
+.tw2{font:13px Inter,sans-serif;fill:#dfe6ff}
+.tl{font:600 13px Inter,sans-serif;fill:var(--co)}
+figure{margin:0}
+figcaption{font-size:15px;color:var(--mute);margin-top:12px;max-width:80ch}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0}
+td{border-bottom:1px solid var(--line);padding:8px 10px 8px 0;vertical-align:top}
+td code{white-space:nowrap}
+.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+.alt{background:var(--pale)}
+.route{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0}
+.route li{position:relative;padding:34px 16px 16px 0;border-top:4px solid var(--co)}
+.route li::before{content:"";position:absolute;top:-12px;left:0;width:20px;height:20px;border-radius:50%;background:var(--bg);border:4px solid var(--co)}
+.route li.k::before{background:var(--co)}
+.route b{display:block;font-family:"Space Grotesk",sans-serif;font-size:17px}
+.route span{font-size:14px;color:var(--mute)}
+.side{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:22px}
+.side div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:14px}
+.side b{font-family:"Space Grotesk",sans-serif;font-size:22px;color:var(--co);display:block}
+.bad td:first-child{color:var(--red);font-weight:600}
+.note{font-size:14px;color:var(--mute)}
+footer{border-top:1px solid var(--line)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;font-weight:600;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band strip">
+<div class="wrap">
+<h1>IndiaMART Agent: high-level design</h1>
+<p>A Chrome extension with three parts that talk by Chrome messages and share one local store. No server, no database, no API keys. It reads buy-leads on the seller portal, filters them, and contacts up to 5 good ones a day.</p>
+<div class="figs">
+<div><b>3</b><span>runtime parts</span></div>
+<div><b>0</b><span>servers or databases</span></div>
+<div><b>11</b><span>event listeners</span></div>
+<div><b>5</b><span>contacts per day, max</span></div>
+<div><b>10-20</b><span>minutes between cycles</span></div>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#system">System</a><a href="#parts">Parts</a><a href="#requirements">Requirements</a><a href="#cycle">Working cycle</a><a href="#states">States</a><a href="#data">Data</a><a href="#weak">Weak spots</a>
+</nav>
+
+<section class="band" id="system">
+<div class="wrap">
+<h2>The whole system on one page</h2>
+<p>Popup is the remote control, background is the manager, content script is the worker inside the IndiaMART tab, and storage is the notebook they all share.</p>
+<figure class="dia">
+<div class="scroll">
+<svg viewBox="0 0 1100 480" role="img" aria-label="The seller uses the popup. Popup and background exchange Chrome messages. Background injects and messages the content script. The content script reads and clicks the IndiaMART page and calls the IndiaMART API with cookies. All three parts read and write chrome.storage.local. Background shows notifications and the badge.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<rect class="bx" x="20" y="170" width="110" height="64" rx="8"/>
+<text class="t1" x="75" y="198" text-anchor="middle">Seller</text>
+<text class="t2" x="75" y="218" text-anchor="middle">you</text>
+<rect class="bx" x="190" y="150" width="160" height="104" rx="8"/>
+<text class="t1" x="270" y="186" text-anchor="middle">Popup UI</text>
+<text class="t2" x="270" y="208" text-anchor="middle">React 19 + Tailwind</text>
+<text class="t2" x="270" y="228" text-anchor="middle">App.tsx, hooks/</text>
+<rect class="bx" x="440" y="150" width="160" height="104" rx="8"/>
+<text class="t1" x="520" y="186" text-anchor="middle">Background</text>
+<text class="t2" x="520" y="208" text-anchor="middle">service worker</text>
+<text class="t2" x="520" y="228" text-anchor="middle">background/</text>
+<rect class="hl" x="690" y="150" width="160" height="104" rx="8"/>
+<text class="tw" x="770" y="186" text-anchor="middle">Content script</text>
+<text class="tw2" x="770" y="208" text-anchor="middle">inside IndiaMART tab</text>
+<text class="tw2" x="770" y="228" text-anchor="middle">content.ts</text>
+<rect class="bx" x="440" y="26" width="160" height="60" rx="8"/>
+<text class="t1" x="520" y="52" text-anchor="middle">Notifications</text>
+<text class="t2" x="520" y="72" text-anchor="middle">and toolbar badge</text>
+<rect class="ext" x="930" y="70" width="150" height="80" rx="8"/>
+<text class="t1" x="1005" y="102" text-anchor="middle">IndiaMART page</text>
+<text class="t2" x="1005" y="124" text-anchor="middle">scroll, read, click</text>
+<rect class="ext" x="930" y="260" width="150" height="80" rx="8"/>
+<text class="t1" x="1005" y="292" text-anchor="middle">IndiaMART API</text>
+<text class="t2" x="1005" y="314" text-anchor="middle">/lmsreact/*, cookies</text>
+<rect class="bx" x="190" y="390" width="660" height="64" rx="8"/>
+<text class="t1" x="520" y="418" text-anchor="middle">chrome.storage.local</text>
+<text class="t2" x="520" y="438" text-anchor="middle">filters, agent state, daily count, lead logs, caches</text>
+<line class="ln" x1="130" y1="202" x2="186" y2="202" marker-end="url(#ah)"/>
+<text class="tl" x="160" y="192" text-anchor="middle">clicks</text>
+<line class="ln" x1="354" y1="202" x2="436" y2="202" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text class="tl" x="395" y="192" text-anchor="middle">messages</text>
+<line class="ln" x1="604" y1="202" x2="686" y2="202" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text class="tl" x="645" y="192" text-anchor="middle">inject +</text>
+<text class="tl" x="645" y="226" text-anchor="middle">messages</text>
+<line class="ln" x1="520" y1="150" x2="520" y2="90" marker-end="url(#ah)"/>
+<text class="tl" x="530" y="124">alerts</text>
+<polyline class="ln" points="850,180 890,180 890,110 926,110" marker-end="url(#ah)"/>
+<polyline class="ln" points="850,226 890,226 890,300 926,300" marker-end="url(#ah)"/>
+<line class="ln" x1="270" y1="254" x2="270" y2="386" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<line class="ln" x1="520" y1="254" x2="520" y2="386" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<line class="ln" x1="770" y1="254" x2="770" y2="386" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text class="tl" x="280" y="326">read / write</text>
+<text class="tl" x="530" y="326">read / write</text>
+<text class="tl" x="780" y="326">read / write</text>
+</svg>
+</div>
+<figcaption>Solid boxes are this extension. Dashed boxes are IndiaMART, which the extension does not own. The only network calls go from the content script to IndiaMART, using your logged-in cookies (<code>leadManager/leadManagerSync.ts:31-35</code>).</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt" id="parts">
+<div class="wrap">
+<h2>The parts and what each one owns</h2>
+<p>Three run as separate Chrome contexts. They cannot call each other's functions; they only send messages and share storage.</p>
+<table class="stack">
+<thead><tr><th>Part</th><th>Tech</th><th>Responsible for</th><th>Code</th></tr></thead>
+<tbody>
+<tr><td>Popup UI</td><td>React 19, Tailwind</td><td>Start and Stop, auto-contact toggle, filter settings, lead list, stats, Excel export. Only alive while open.</td><td><code>App.tsx</code>, <code>components/</code>, <code>hooks/</code></td></tr>
+<tr><td>Background</td><td>MV3 service worker</td><td>Opens or focuses the tab and injects the script, routes messages, 2-minute keepalive, zero-balance pause and midnight resume, notifications, badge.</td><td><code>background/</code></td></tr>
+<tr><td>Content script</td><td>TypeScript, one IIFE</td><td>Scroll, scrape, filter, contact, log, reload. Almost all business logic, about 3,800 lines.</td><td><code>content.ts</code></td></tr>
+<tr><td>Lead Manager sync</td><td>TypeScript, runs in the tab</td><td>Reads Lead Manager contacts from IndiaMART's API every 3 minutes for the Excel export.</td><td><code>leadManager/</code></td></tr>
+<tr><td>Shared code</td><td>TypeScript modules</td><td>Message names, storage keys, DOM selectors, timings, text and time helpers, Chrome API wrappers.</td><td><code>constants/</code>, <code>utils/</code>, <code>services/chrome/</code></td></tr>
+<tr><td>Build</td><td>Vite 5, tsc</td><td>Builds 3 entry files into <code>dist/</code> and folds the content script's imports into one file.</td><td><code>vite.config.ts:73-76</code></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="requirements">
+<div class="wrap">
+<h2>Requirements found in the code</h2>
+<p>Nothing here is a wish list. Each line is something the code already does, with the place it lives.</p>
+<div class="grid2">
+<div>
+<h3>Functional: what it does</h3>
+<table class="stack">
+<thead><tr><th>Does</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Runs only on the IndiaMART seller portal</td><td><code>public/manifest.json:14-16</code></td></tr>
+<tr><td>Start and stop the agent from the popup</td><td><code>hooks/useAgentState.ts:44, 139</code></td></tr>
+<tr><td>Scrolls until about 75 lead cards are loaded</td><td><code>constants/timing.ts:13</code></td></tr>
+<tr><td>Reads each card into a lead record</td><td><code>content.ts:1852</code></td></tr>
+<tr><td>Filters by keyword (required), state, category, quantity, order value</td><td><code>content.ts:2847-2944</code></td></tr>
+<tr><td>Contacts passing leads: Contact Buyer, Send Reply, confirm</td><td><code>content.ts:2047-2529</code></td></tr>
+<tr><td>Logs every passed and rejected lead with a reason</td><td><code>content.ts:369, 442</code></td></tr>
+<tr><td>Pauses on zero BuyLead balance, resumes at midnight</td><td><code>background/messageHandlers.ts:315-349</code></td></tr>
+<tr><td>Exports Lead Manager contacts to Excel</td><td><code>App.tsx:17</code></td></tr>
+</tbody>
+</table>
+</div>
+<div>
+<h3>Rules it follows</h3>
+<table class="stack">
+<thead><tr><th>Rule</th><th>Value</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Daily contact limit</td><td class="num">5</td><td><code>content.ts:2551-2553</code></td></tr>
+<tr><td>No re-contact of a lead</td><td class="num">10 days</td><td><code>constants/timing.ts:40</code></td></tr>
+<tr><td>Random wait between cycles</td><td class="num">10-20 min</td><td><code>constants/timing.ts:10</code></td></tr>
+<tr><td>Random leads skipped per cycle</td><td class="num">1-2</td><td><code>utils/human.ts:86-87</code></td></tr>
+<tr><td>Reading delay per lead</td><td class="num">1-5 s</td><td><code>constants/timing.ts:35-38</code></td></tr>
+<tr><td>Night quiet time</td><td class="num">12-6 AM</td><td><code>constants/timing.ts:11</code></td></tr>
+<tr><td>Back off after 3 errors in 10 min</td><td class="num">5-10 min</td><td><code>constants/timing.ts:19-22</code></td></tr>
+<tr><td>Keep service worker awake</td><td class="num">every 2 min</td><td><code>background/background.ts:26</code></td></tr>
+<tr><td>Never run twice in one tab</td><td>flag + lock</td><td><code>content.ts:85-91, 3079</code></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+<h3 style="margin-top:28px">To run it you need</h3>
+<table class="stack">
+<thead><tr><th>Need</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Node.js 18+, npm 9+, Google Chrome</td><td><code>README.md:28-30</code></td></tr>
+<tr><td>Chrome permissions: tabs, scripting, activeTab, storage, alarms, notifications</td><td><code>public/manifest.json:6-13</code></td></tr>
+<tr><td><code>npm install</code>, <code>npm run build</code>, then Load unpacked on <code>dist/</code></td><td><code>README.md:36-48</code></td></tr>
+<tr><td>A logged-in IndiaMART seller account</td><td>Assumption: not written in the repo, but every page and API call needs it</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band alt" id="cycle">
+<div class="wrap">
+<h2>One working cycle, start to reload</h2>
+<p>After Start, this route repeats by itself. Filled dots are the steps that change something on IndiaMART.</p>
+<ol class="route">
+<li><b>Start Agent</b><span>Popup sends START_AGENT</span></li>
+<li><b>Open and inject</b><span>Background focuses or opens the tab, injects content.js</span></li>
+<li><b>Night check</b><span>12-6 AM: sleep until 6</span></li>
+<li class="k"><b>Scroll</b><span>Until about 75 leads load</span></li>
+<li><b>Scrape</b><span>Each card becomes a lead</span></li>
+<li><b>Skip checks</b><span>Seen, random, contacted in 10 days, expired</span></li>
+<li><b>Filter</b><span>Keyword, state, category, qty, value</span></li>
+<li class="k"><b>Contact</b><span>Only if passed and under 5 today</span></li>
+<li><b>Log</b><span>CONTACTED, STORED or rejected</span></li>
+<li><b>Report</b><span>FILTERED_LEADS_DATA to popup</span></li>
+<li><b>Wait</b><span>Random 10-20 minutes</span></li>
+<li class="k"><b>Reload</b><span>Page reloads, cycle starts again</span></li>
+</ol>
+<h3 style="margin-top:30px">Running alongside the cycle, all the time</h3>
+<div class="side">
+<div><b>every 2 s</b>"Get Fresh Leads" check, clicks after 3-10 s<br><code>content.ts:3748</code></div>
+<div><b>on change</b>Zero-balance watcher, pauses everything<br><code>content.ts:1457</code></div>
+<div><b>every 3 min</b>Lead Manager sync for the export<br><code>leadManagerSync.ts:10</code></div>
+<div><b>every 2 min</b>Background keepalive ping<br><code>background.ts:26</code></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="states">
+<div class="wrap">
+<h2>Agent states</h2>
+<p>Paused and Stopped both halt the agent. In code the only difference is the <code>stopped</code> flag (<code>background/messageHandlers.ts:147-148</code> vs <code>168-169</code>).</p>
+<table class="stack">
+<thead><tr><th>From</th><th>What happens</th><th>To</th></tr></thead>
+<tbody>
+<tr><td>Idle</td><td>Start Agent clicked</td><td>Running</td></tr>
+<tr><td>Running</td><td>Auto Contact toggled off</td><td>Paused (no scrape, filter, contact or reload)</td></tr>
+<tr><td>Paused</td><td>Auto Contact toggled on</td><td>Running</td></tr>
+<tr><td>Running or Paused</td><td>Stop Agent clicked</td><td>Stopped</td></tr>
+<tr><td>Running</td><td>BuyLead balance reaches 0</td><td>Suspended until midnight</td></tr>
+<tr><td>Suspended</td><td>Midnight alarm fires</td><td>Running, if it was running before</td></tr>
+<tr><td>Running</td><td>Clock reaches 12 AM</td><td>Night sleep until 6 AM</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band alt" id="data">
+<div class="wrap">
+<h2>Where the data lives</h2>
+<p>Everything is in <code>chrome.storage.local</code> on your own computer. There is no Redis, SQL or cloud store. Keys come from <code>constants/storage.ts:3-19</code>.</p>
+<table class="stack">
+<thead><tr><th>Data</th><th>Key</th><th>Written by</th></tr></thead>
+<tbody>
+<tr><td>Filter settings</td><td><code>indiamart_filter_keywords</code>, <code>_categories</code>, <code>_quantity</code>, <code>_order_value</code></td><td>Popup</td></tr>
+<tr><td>Agent on/off</td><td><code>indiamart_agent_state</code></td><td>Background</td></tr>
+<tr><td>Zero-balance pause</td><td><code>indiamart_buylead_suspension</code></td><td>Background</td></tr>
+<tr><td>Today's contact count</td><td><code>indiamart_daily_contact_stats</code></td><td>Content script</td></tr>
+<tr><td>Passed and rejected logs</td><td><code>indiamart_passed_leads_log</code>, <code>indiamart_rejected_leads_log</code></td><td>Content script</td></tr>
+<tr><td>Expired leads to skip</td><td><code>indiamart_skipped_leads</code></td><td>Content script</td></tr>
+<tr><td>Lead caches for the popup</td><td><code>indiamart_leads_cache</code>, <code>_filtered_leads_cache</code>, <code>_contacted_leads_cache</code></td><td>Popup and content script</td></tr>
+<tr><td>Lead Manager export data</td><td><code>indiamart_lead_manager_records</code>, <code>_sync_state</code></td><td>Lead Manager sync</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="weak">
+<div class="wrap">
+<h2>Weak spots in the current design</h2>
+<p>Found while reading the code. None of them are fixed here.</p>
+<table class="stack bad">
+<thead><tr><th>Issue</th><th>Why it matters</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>One huge content script</td><td>About 3,800 lines in one file; the planned split into modules is still pending</td><td><code>content.ts</code></td></tr>
+<tr><td>Fresh Leads clicker (now fixed)</td><td>Was instant and clicked 5 ways at once. Since commit ec6b648 it waits 3-10 s, clicks once, max 2 tries, and respects Stop and the night pause</td><td><code>content.ts:3653-3761</code></td></tr>
+<tr><td>Success message never sent</td><td>No "Successful Contact" notification, popup update branch never fires</td><td><code>background/messageHandlers.ts:186</code></td></tr>
+<tr><td>Dead message handlers</td><td>12 handlers that nothing in the code sends to (9 in the tab, 3 in the background)</td><td><code>content.ts:3421-3581</code></td></tr>
+<tr><td>Background not type-checked</td><td><code>tsconfig.json</code> lists a <code>background.ts</code> that does not exist</td><td><code>tsconfig.json:25</code></td></tr>
+<tr><td>Depends on IndiaMART's HTML</td><td>Any markup change on their side can break scraping or contacting</td><td><code>constants/selectors.ts</code></td></tr>
+<tr><td>Unused Gemini leftovers</td><td><code>@google/genai</code> installed but never imported; CSP still allows Gemini hosts</td><td><code>package.json:11</code></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap">
+<p class="note">Built from the repository as it stands on branch <code>phase-lead-data</code>, including uncommitted changes. Line numbers point to that state of the code.</p>
+</div>
+</footer>
+
+</body>
+</html>
